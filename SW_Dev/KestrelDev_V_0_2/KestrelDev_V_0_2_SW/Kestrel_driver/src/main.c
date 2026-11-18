@@ -19,7 +19,7 @@
 #include <stdlib.h>         // strtoul
 #include <string.h>         // strcmp, strtok
 #include <ctype.h>          // tolower, isprint
-#include "control.h"
+#include "control.h"                                                                                    
 #include "axidma.h"
 #include "spi.h"
 #include "xgpiops.h"
@@ -57,7 +57,9 @@ static bool     rail_warned    = false;
 
 
 #define SENSOR_EN_PIN 78   /* PS GPIO EMIO bit 0 -> ENABLE[0] */
-#define PROBE_MODE    1    /* 1 = start the sensor and leave it streaming forever (for scoping); 0 = key-press captures */
+#define PROBE_MODE    1    /* 1 = start the sensor and leave it streaming forever (for scoping), with live
+                              view on the PC (tools/live_view.py); 0 = key-press captures */
+#define PROBE_GAP_US  10000 /* probe mode: post a new frame for the live view about every 10 ms */
 
 static XGpioPs Gpio;
 
@@ -87,7 +89,7 @@ static bool wait_cap_status(uint32_t want, uint32_t timeout_us) {
 #define EXPOSURE_US      163 
  *          
  ******************************************************************************/
- #define FRAME_PERIOD_US  100     // original rate: 10,000 frames/s
+#define FRAME_PERIOD_US  100     // original rate: 10,000 frames/s
 #define EXPOSURE_US      75    // light-gathering time per frame: 1..163 us, 0.64 us steps (was 20 us)
 #define EXPOSURE_TICKS   ((EXPOSURE_US * 25U) / 16U)   // 25 MHz / 16 = 0.64 us per tick
 _Static_assert(EXPOSURE_TICKS >= 1 && EXPOSURE_TICKS <= 255, "EXPOSURE_US must be 1..163");
@@ -211,6 +213,41 @@ static void DumpCaptureDebug(void) {
                (int)((Cur - Ring->FirstBdPhysAddr) / Ring->Separation));
 }
 
+/* Probe mode: with the sensor streaming, keep capturing one frame at a time into DDR
+ * and post the newest one in the probe mailbox (axidma.h). tools/live_view.py on the PC
+ * reads the mailbox and the frame over JTAG. Never returns. */
+static void ProbeLiveLoop(void) {
+    u32 seq = 0, timeouts = 0;
+
+    write_reg_AXI(AXI4LITE_CAPTURELOGIC_BASE, REG_FRAME_CNT_TARGET, 1);   // one frame per capture
+    Xil_Out32(PROBE_MAILBOX_ADDR + 0x04, 0);
+    Xil_Out32(PROBE_MAILBOX_ADDR + 0x00, PROBE_MAGIC);
+    xil_printf("Live view: run tools/live_view.py on the PC (mailbox 0x%08x)\r\n", PROBE_MAILBOX_ADDR);
+
+    for (;;) {
+        UINTPTR buf;
+        u32 len;
+
+        write_ctrl_reg(CAP_ENABLE, 1);                  // arm: takes the next whole frame
+        int status = DmaTakeLatestFrame(&buf, &len, 200);
+        write_ctrl_reg(CAP_ENABLE, 0);                  // capture logic re-arms only after cap_enable drops
+        if (status != XST_SUCCESS) {
+            if (timeouts++ % 25 == 0) {                 // ~every 5 s while stuck
+                xil_printf("live view: no frame from the DMA (is the sensor streaming?)\r\n");
+                DumpCaptureDebug();
+            }
+            continue;
+        }
+
+        Xil_Out32(PROBE_MAILBOX_ADDR + 0x08, (u32)buf);
+        Xil_Out32(PROBE_MAILBOX_ADDR + 0x0C, len);
+        Xil_Out32(PROBE_MAILBOX_ADDR + 0x10, Xil_In32(AXI4LITE_CAPTURELOGIC_BASE + REG_MISSED_WORDS));
+        dsb();
+        Xil_Out32(PROBE_MAILBOX_ADDR + 0x04, ++seq);   // last, so the PC never pairs a new seq with an old address
+        usleep(PROBE_GAP_US);
+    }
+}
+
 
 
 int main(void) {
@@ -243,7 +280,7 @@ int main(void) {
     if (PROBE_MODE) {
         SPI_WriteReg(AISC_REG_IMG_CTRL, IMG_CTRL_START_Msk);   // continuous mode: runs until START is cleared
         xil_printf("Probe mode: sensor streaming, one frame every %d us\r\n", FRAME_PERIOD_US);
-        for (;;) { }
+        ProbeLiveLoop();   // never returns
     }
 
     for (;;) {

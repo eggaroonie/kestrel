@@ -41,6 +41,7 @@ module capture_logic (
     input   wire        m_axis_aresetn,
 
     
+    
     input   wire        mux_data_valid_o,
     input   wire [3:0]  gpio,
     input wire [7:0]    s_mux0_data_o,
@@ -66,12 +67,13 @@ module capture_logic (
     wire        last_word = (word_cnt == WORDS_PER_FRAME - 1'b1);
 
     always @(posedge clk_in) dv_prev <= mux_data_valid_o;
-
-    //assign m_axci_tlast = cap_status & !capture_enable;
+    
     reg [31:0]  last_line;
     reg         running;
     reg         last_frame;
     wire rstn_sync;
+    
+    // Async Reset
     assign fifo_aresetn = rstn_sync;
     xpm_cdc_async_rst #(
        .DEST_SYNC_FF(4),    // DECIMAL; range: 2-10
@@ -164,8 +166,6 @@ module capture_logic (
             word_cnt        <= 12'd0;
         end
     end
-
-
     //     output  wire [31:0] m_axis_tdata,    Our data
     //    output  wire [3:0]  m_axis_tkeep,     not really used but can select which bytes of tdata to stream
     //    output  wire        m_axci_tlast,     Inidicates last packet

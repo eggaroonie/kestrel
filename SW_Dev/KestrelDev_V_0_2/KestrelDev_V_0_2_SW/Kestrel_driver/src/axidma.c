@@ -98,6 +98,9 @@
 
 /* Must be true */
 _Static_assert(RX_BUFFER_HIGH <= DDR_LOW_END, "RX buffers run past the end of low DDR");
+/* The probe mailbox must sit after the BD ring (same uncached 2 MB block) and before the frame buffers */
+_Static_assert(PROBE_MAILBOX_ADDR > RX_BD_SPACE_HIGH && PROBE_MAILBOX_ADDR + 0x40 <= RX_BUFFER_BASE,
+               "PROBE_MAILBOX_ADDR must be between the BD ring and RX_BUFFER_BASE");
 // #define RX_BUFFER_BASE		(MEM_BASE_ADDR + 0x00300000)  /* Where RECEIVED data gets written (3 MB in) */
 // #define RX_BUFFER_HIGH		(MEM_BASE_ADDR + 0x004FFFFF)  /* End of the RX data area (not actually used in */
 
@@ -409,4 +412,51 @@ int CheckDmaResult(XAxiDma *AxiDmaInstPtr) {
     }
 
     return Result;
+}
+
+/******************************************************************************
+ * DmaTakeLatestFrame()
+ *
+ * Function:
+ *      Probe mode. Waits up to TimeoutMs for the DMA to finish a capture, reports
+ *      the buffer and length of its last frame (Len = 0 if the BD has an error),
+ *      and hands the BDs straight back to the DMA. No UART output, so it can run
+ *      in a tight loop.
+ *
+ * Notes:
+ *      The buffer stays valid after the BDs go back: the DMA only reaches it again
+ *      after going all the way round the ring (NUM_RX_BDS frames later).
+ ******************************************************************************/
+int DmaTakeLatestFrame(UINTPTR *BufAddr, u32 *Len, u32 TimeoutMs) {
+    XAxiDma_BdRing *RxRingPtr = XAxiDma_GetRxRing(&AxiDma);
+    XAxiDma_Bd *BdPtr;
+    XAxiDma_Bd *LastBd;
+    int Count;
+    u32 Polls = TimeoutMs * 10;     /* 100 us per poll */
+    u32 FreeBdCount;
+
+    while ((Count = XAxiDma_BdRingFromHw(RxRingPtr, XAXIDMA_ALL_BDS, &BdPtr)) == 0) {
+        if (Polls-- == 0) {
+            return XST_FAILURE;
+        }
+        usleep(100);
+    }
+
+    LastBd = BdPtr;
+    for (int Index = 1; Index < Count; Index++) {
+        LastBd = (XAxiDma_Bd *)XAxiDma_BdRingNext(RxRingPtr, LastBd);
+    }
+    *BufAddr = XAxiDma_BdGetBufAddr(LastBd);
+    *Len = (XAxiDma_BdGetSts(LastBd) & XAXIDMA_BD_STS_ALL_ERR_MASK) ? 0 :
+           XAxiDma_BdGetActualLength(LastBd, RxRingPtr->MaxTransferLen);
+
+    /* Same recycle as CheckDmaResult: free, re-alloc, hand back to the DMA */
+    if (XAxiDma_BdRingFree(RxRingPtr, Count, BdPtr) != XST_SUCCESS) {
+        return XST_FAILURE;
+    }
+    FreeBdCount = XAxiDma_BdRingGetFreeCnt(RxRingPtr);
+    if (XAxiDma_BdRingAlloc(RxRingPtr, FreeBdCount, &BdPtr) != XST_SUCCESS) {
+        return XST_FAILURE;
+    }
+    return XAxiDma_BdRingToHw(RxRingPtr, FreeBdCount, BdPtr);
 }

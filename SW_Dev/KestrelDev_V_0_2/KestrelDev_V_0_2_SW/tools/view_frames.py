@@ -32,6 +32,12 @@ DEFAULT_XSDB = "/tools/Xilinx/Vitis/2024.2/bin/xsdb"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+def upscale(a, k):
+    """Nearest-neighbour enlarge by an integer factor. Done in numpy because Pillow's
+    resize(..., Image.NEAREST) fails in Ubuntu's python3-pil 12.1.1-2ubuntu1.5."""
+    return np.ascontiguousarray(a.repeat(k, axis=0).repeat(k, axis=1))
+
+
 def dump_over_jtag(xsdb, addr, n, bin_path):
     """Copy n frames starting at addr out of DDR using tools/dump_frames.tcl."""
     tcl = os.path.join(HERE, "dump_frames.tcl")
@@ -57,15 +63,14 @@ def save_collage(frames, path):
         y, x = r * (HEIGHT + gap), c * (WIDTH + gap)
         sheet[y:y + HEIGHT, x:x + WIDTH] = f
     scale = 2 if n <= 200 else 1                  # keep big collages a manageable size
-    img = Image.fromarray(sheet)
-    img.resize((img.width * scale, img.height * scale), Image.NEAREST).save(path)
+    Image.fromarray(upscale(sheet, scale)).save(path)
     return cols, rows
 
 
 def save_video(frames, out_dir, fps, scale):
     """MP4 through ffmpeg if it's installed, otherwise an animated GIF."""
     w, h = WIDTH * scale, HEIGHT * scale
-    big = [np.asarray(Image.fromarray(f).resize((w, h), Image.NEAREST)) for f in frames]
+    big = [upscale(f, scale) for f in frames]
 
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg:
@@ -121,8 +126,7 @@ def main():
         print(f"  ... all {n}: {frames.min()} / {frames.mean():.1f} / {frames.max()}")
 
     for i, f in enumerate(frames):
-        Image.fromarray(f).resize((WIDTH * args.scale, HEIGHT * args.scale), Image.NEAREST) \
-             .save(os.path.join(args.out, "png", f"frame_{i:05d}.png"))
+        Image.fromarray(upscale(f, args.scale)).save(os.path.join(args.out, "png", f"frame_{i:05d}.png"))
     cols, rows = save_collage(frames, os.path.join(args.out, "collage.png"))
     video = save_video(frames, args.out, args.fps, args.scale)
 
