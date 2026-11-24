@@ -89,8 +89,8 @@ static bool wait_cap_status(uint32_t want, uint32_t timeout_us) {
 #define EXPOSURE_US      163 
  *          
  ******************************************************************************/
-#define FRAME_PERIOD_US  100     // original rate: 10,000 frames/s
-#define EXPOSURE_US      75    // light-gathering time per frame: 1..163 us, 0.64 us steps (was 20 us)
+#define FRAME_PERIOD_US  350     // original rate: 10,000 frames/s
+#define EXPOSURE_US      150   // light-gathering time per frame: 1..163 us, 0.64 us steps (was 20 us)
 #define EXPOSURE_TICKS   ((EXPOSURE_US * 25U) / 16U)   // 25 MHz / 16 = 0.64 us per tick
 _Static_assert(EXPOSURE_TICKS >= 1 && EXPOSURE_TICKS <= 255, "EXPOSURE_US must be 1..163");
 _Static_assert(FRAME_PERIOD_US >= EXPOSURE_US + 25, "frame period must cover exposure + 24 us readout");
