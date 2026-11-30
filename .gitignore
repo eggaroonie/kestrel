@@ -93,3 +93,5 @@ SW_Dev/**/bsp/lib/
 SW_Dev/**/*_bsp/libsrc/
 SW_Dev/**/*_bsp/include/
 SW_Dev/**/*_bsp/lib/
+# Temporary device-tree files; regenerating the BSP deletes them.
+SW_Dev/**/lop-config.dts.*

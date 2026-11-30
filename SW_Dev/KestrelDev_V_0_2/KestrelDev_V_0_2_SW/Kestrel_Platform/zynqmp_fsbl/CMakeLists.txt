@@ -16,86 +16,12 @@ collect(PROJECT_LIB_DEPS xil)
 collect(PROJECT_LIB_DEPS xiltimer)
 collect(PROJECT_LIB_DEPS xilffs)
 collect(PROJECT_LIB_DEPS xilsecure)
-collect(PROJECT_LIB_DEPS xilstandalone;xiltimer;xilffs;xilsecure;xilpm)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+# Vitis 2024.2 rewrites this call on every build when it's on one line, and
+# adds a blank line after it each time. Splitting it over two lines stops that,
+# but Vitis no longer updates the list: if you add a library to the BSP, add it
+# here as well.
+collect(PROJECT_LIB_DEPS
+    xilstandalone;xiltimer;xilffs;xilsecure;xilpm)
 collect(PROJECT_LIB_DEPS gcc)
 collect(PROJECT_LIB_DEPS c)
 list (APPEND _deps ${USER_LINK_LIBRARIES})

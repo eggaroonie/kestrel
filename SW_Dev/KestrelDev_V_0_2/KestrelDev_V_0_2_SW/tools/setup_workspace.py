@@ -26,6 +26,7 @@ open the workspace in Vitis:
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -49,12 +50,14 @@ SKIP_PATHS = {os.path.join(WS, APP, "src", "src")}
 TEXT_EXT = {".json", ".yaml", ".yml", ".cmake", ".txt", ".pp", ".ini", ".tcl", ".py", ".spec"}
 
 # An absolute path starts at the beginning of a line or right after a quote,
-# whitespace, '=', ':', '[', '(' or ','.
-START = r"""(?:^|(?<=[\s"'=:\[(,]))"""
+# whitespace, '=', ':', ';', '[', '(' or ','. It can't contain ';' or ':', so
+# a match never runs across a CMake or PATH-style list.
+START = r"""(?:^|(?<=[\s"'=:;\[(,]))"""
+PATH_CHARS = r"""[^\s"';:]"""
 # <anything>/KestrelDev_V_0_2 followed by /KestrelDev_V_0_2_SW or _HDL
-REPO_RE = re.compile(START + r"""/[^\s"']*?/KestrelDev_V_0_2(?=/KestrelDev_V_0_2_(?:SW|HDL)\b)""", re.M)
+REPO_RE = re.compile(START + "/" + PATH_CHARS + r"*?/KestrelDev_V_0_2(?=/KestrelDev_V_0_2_(?:SW|HDL)\b)", re.M)
 # <anything>/Vitis/2024.2 followed by /
-VITIS_RE = re.compile(START + r"""/[^\s"']*?/Vitis/""" + re.escape(VITIS_VERSION) + r"(?=/)", re.M)
+VITIS_RE = re.compile(START + "/" + PATH_CHARS + r"*?/Vitis/" + re.escape(VITIS_VERSION) + r"(?=/)", re.M)
 
 
 def check_vitis():
@@ -99,15 +102,68 @@ def relocate_paths(vitis_root):
         print("Paths already point at this clone.")
 
 
+def remove_stale_build_dirs():
+    """Delete CMake build folders created at a different location.
+
+    CMake refuses to reuse a build folder after it has moved, so this matters
+    when a clone is moved. The build recreates these folders.
+    """
+    for dirpath, dirnames, filenames in os.walk(WS):
+        dirnames[:] = [d for d in dirnames
+                       if d != ".git" and os.path.join(dirpath, d) not in SKIP_PATHS]
+        if "CMakeCache.txt" not in filenames:
+            continue
+        with open(os.path.join(dirpath, "CMakeCache.txt"), errors="replace") as f:
+            m = re.search(r"^CMAKE_CACHEFILE_DIR:INTERNAL=(.*)$", f.read(), re.M)
+        if m and os.path.realpath(m.group(1).strip()) != os.path.realpath(dirpath):
+            print("Removing stale build folder:", os.path.relpath(dirpath, WS))
+            shutil.rmtree(dirpath)
+            dirnames[:] = []
+
+
+def git(*args, check=True):
+    return subprocess.run(["git", "-C", WS, *args], capture_output=True, text=True, check=check)
+
+
+def in_git_clone():
+    try:
+        git("rev-parse", "--show-toplevel")
+        return True
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+
+def refresh_git_index():
+    """Clear the "modified" flag on files whose only change is their paths.
+
+    git reports a file as modified whenever its size differs from the size it
+    recorded at checkout, without running the filter. Files whose paths this
+    script rewrote changed size, so `git add` each one whose filtered content
+    already equals the committed version. That updates the recorded size but
+    stages nothing, because the content git stores is identical.
+    """
+    out = git("ls-files", "-s", "--", "*.json", "*.yaml", "*.pp").stdout
+    path_only = []
+    for line in out.splitlines():
+        meta, path = line.split("\t", 1)
+        blob = meta.split()[1]
+        if not os.path.isfile(os.path.join(WS, path)):
+            continue
+        if git("hash-object", "--", path).stdout.strip() == blob:  # applies the clean filter
+            path_only.append(path)
+    if path_only:
+        git("add", "--", *path_only)
+
+
 def configure_git_filter(vitis_root):
     """Register the clean/smudge filter that .gitattributes refers to."""
-    try:
-        top = subprocess.run(["git", "-C", WS, "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, check=True).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
+    if not in_git_clone():
         print("Not inside a git clone; skipping git filter setup.")
         return
-    me = os.path.abspath(__file__)
+    top = git("rev-parse", "--show-toplevel").stdout.strip()
+    # git runs filters from the top of the clone, so a repo-relative path keeps
+    # working if the clone is moved.
+    me = os.path.relpath(os.path.abspath(__file__), top)
     for quoted in (me, vitis_root):
         if "'" in quoted:
             sys.exit(f"Path contains a single quote, which the git filter can't handle: {quoted}")
@@ -117,6 +173,7 @@ def configure_git_filter(vitis_root):
     }
     for key, cmd in cmds.items():
         subprocess.run(["git", "-C", top, "config", f"filter.{GIT_FILTER}.{key}", cmd], check=True)
+    refresh_git_index()
     print(f"Git filter '{GIT_FILTER}' configured: commits store paths as {CANONICAL_V02}")
 
 
@@ -182,6 +239,9 @@ if __name__ == "__main__":
     vitis_root = check_vitis()
     print(f"Workspace: {WS}\nVitis:     {vitis_root}\n")
     relocate_paths(vitis_root)
+    remove_stale_build_dirs()
     configure_git_filter(vitis_root)
     build()
+    if in_git_clone():
+        refresh_git_index()  # the build rewrites some of these files
     verify()
