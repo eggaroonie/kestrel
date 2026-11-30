@@ -102,7 +102,9 @@ _Static_assert(RX_BUFFER_HIGH <= DDR_LOW_END, "RX buffers run past the end of lo
 // #define RX_BUFFER_HIGH		(MEM_BASE_ADDR + 0x004FFFFF)  /* End of the RX data area (not actually used in */
 
 #define TEST_START_VALUE	0x12345678U
-#define RX_TIMEOUT_MS       10000    /* Give up waiting on the DMA after ~1 s */
+#define EXPECTED_WORD       __builtin_bswap32(TEST_START_VALUE)    /* 0x78563412, as it lands in DDR */
+#define RX_TIMEOUT_MS       10000    /* Give up waiting on the DMA after ~10 s */
+#define MAX_ERR_PRINTS      10       /* Only print the first few problems, UART is slow */
 
 // XPAR_AXI_DMA_0_ADDRWIDTH = 0x20 = 32 bits
 // XPAR_AXI_DMA_0_SG_LENGTH_WIDTH 0x14 = 20 bits so each descriptor = 2^20 - 1 = 1,048,575 
@@ -268,27 +270,26 @@ int RxSetup(XAxiDma *AxiDmaInstPtr) {
 
 /******************************************************************************
  * CheckData()
- * 
+ *
  * Function:
- *      
- * 
+ *      Checks one frame buffer: every 32-bit word should be EXPECTED_WORD.
+ *      On a mismatch, returns XST_FAILURE and puts the index of the first bad
+ *      word in *BadWord. Doesn't print, so the caller can limit UART output.
+ *
  ******************************************************************************/
-int CheckData() {
+int CheckData(UINTPTR BufAddr, u32 Len, u32 *BadWord) {
     u32 *RxWords;
     u32 Index;
-    u32 Expected;
 
-    RxWords  = (u32 *) RX_BUFFER_BASE;
-    Expected = __builtin_bswap32(TEST_START_VALUE);    /* 0x78563412, as it lands in DDR */
+    RxWords = (u32 *) BufAddr;
 
     /* We need to invalidate the original RAM values stored in CPU cache so we
      * invalidate them and throw them away. Re-read the RAM! */
-    Xil_DCacheInvalidateRange((UINTPTR)RxWords, MAX_PKT_LEN);
+    Xil_DCacheInvalidateRange(BufAddr, Len);
 
-    for (Index = 0; Index < MAX_PKT_LEN / 4; Index++) {    /* For each of the 2400 words... */
-        if (RxWords[Index] != Expected) {
-            xil_printf("Data error word %d: %x/%x\r\n", (int)Index,
-                       (unsigned int)RxWords[Index], (unsigned int)Expected);
+    for (Index = 0; Index < Len / 4; Index++) {    /* For each of the 2400 words... */
+        if (RxWords[Index] != EXPECTED_WORD) {
+            *BadWord = Index;
             return XST_FAILURE;
         }
     }
@@ -301,8 +302,8 @@ int CheckData() {
  *
  * Function:
  *      Waits for the RX channel to finish a packet, checks every BD the DMA
- *      handed back (errors + bytes received), checks the data, then gives the
- *      BDs back to the DMA so it can receive the next capture.
+ *      handed back (errors + bytes received) and every frame's data, then
+ *      gives the BDs back to the DMA so it can receive the next capture.
  *
  * Notes:
  *      XAxiDma_BdRingFromHw only hands back BDs once their packet has ended
@@ -319,8 +320,12 @@ int CheckDmaResult(XAxiDma *AxiDmaInstPtr) {
     u32 BdSts;                  /* Status word the DMA wrote into the BD */
     u32 ActualLen;              /* Bytes the DMA wrote into this BD's buffer */
     u32 TotalLen = 0;           /* Bytes received across all BDs */
+    UINTPTR BufAddr;            /* Frame buffer this BD points at */
+    u32 BadWord;                /* First bad word in a frame, from CheckData */
+    int BadFrames = 0;          /* Frames whose data didn't match */
+    int Errors = 0;             /* Problems found, only the first MAX_ERR_PRINTS print */
     u32 Timeout = RX_TIMEOUT_MS;
-    int Result = XST_SUCCESS;   /* Keep checking after a bad BD so every problem prints */
+    int Result = XST_SUCCESS;   /* Keep checking after a bad BD so every problem is counted */
     int Status;
     int Index;
 
@@ -341,7 +346,9 @@ int CheckDmaResult(XAxiDma *AxiDmaInstPtr) {
         Timeout--;
     }
 
-    /* Check each BD the DMA handed back */
+    /* Check each BD the DMA handed back, and its frame's data. This has to
+     * happen before the BDs go back to the DMA, which can overwrite the data. */
+    xil_printf("Checking %d frames...\r\n", ProcessedBdCount);
     BdCurPtr = BdPtr;
     for (Index = 0; Index < ProcessedBdCount; Index++) {
         BdSts = XAxiDma_BdGetSts(BdCurPtr);
@@ -350,29 +357,45 @@ int CheckDmaResult(XAxiDma *AxiDmaInstPtr) {
 
         /* Internal, slave, or decode error (decode = bad buffer address) */
         if (BdSts & XAXIDMA_BD_STS_ALL_ERR_MASK) {
-            xil_printf("BD %d error, status 0x%x\r\n", Index, (unsigned int)BdSts);
+            if (Errors++ < MAX_ERR_PRINTS) {
+                xil_printf("BD %d error, status 0x%x\r\n", Index, (unsigned int)BdSts);
+            }
             Result = XST_FAILURE;
         }
 
         /* Each BD should be one full frame. If TLAST doesn't land on a frame
          * boundary, the last BD (EOF 1) comes back short. */
         if (ActualLen != MAX_PKT_LEN) {
-            xil_printf("BD %d got %d bytes, expected %d (EOF %d)\r\n", Index,
-                       (int)ActualLen, MAX_PKT_LEN,
-                       (BdSts & XAXIDMA_BD_STS_RXEOF_MASK) ? 1 : 0);
+            if (Errors++ < MAX_ERR_PRINTS) {
+                xil_printf("BD %d got %d bytes, expected %d (EOF %d)\r\n", Index,
+                           (int)ActualLen, MAX_PKT_LEN,
+                           (BdSts & XAXIDMA_BD_STS_RXEOF_MASK) ? 1 : 0);
+            }
+            Result = XST_FAILURE;
+        }
+
+        /* Check whatever this BD actually received, at the buffer it points to */
+        BufAddr = (UINTPTR)XAxiDma_BdGetBufAddr(BdCurPtr);
+        if (CheckData(BufAddr, ActualLen, &BadWord) != XST_SUCCESS) {
+            if (Errors++ < MAX_ERR_PRINTS) {
+                xil_printf("Frame %d data error word %d: %x/%x\r\n", Index, (int)BadWord,
+                           (unsigned int)((u32 *)BufAddr)[BadWord],
+                           (unsigned int)EXPECTED_WORD);
+            }
+            BadFrames++;
             Result = XST_FAILURE;
         }
 
         BdCurPtr = (XAxiDma_Bd *)XAxiDma_BdRingNext(RxRingPtr, BdCurPtr);
     }
 
+    if (Errors > MAX_ERR_PRINTS) {
+        xil_printf("...%d more problems not printed\r\n", Errors - MAX_ERR_PRINTS);
+    }
     xil_printf("RX: %d BDs, %d bytes (%d frames)\r\n", ProcessedBdCount,
                (int)TotalLen, (int)(TotalLen / MAX_PKT_LEN));
-
-    /* Check the data before the BDs go back to the DMA, which can overwrite it */
-    if (CheckData() != XST_SUCCESS) {
-        Result = XST_FAILURE;
-    }
+    xil_printf("Data: %d of %d frames match 0x%x\r\n", ProcessedBdCount - BadFrames,
+               ProcessedBdCount, (unsigned int)EXPECTED_WORD);
 
     /* Done with these BDs, free them... */
     Status = XAxiDma_BdRingFree(RxRingPtr, ProcessedBdCount, BdPtr);

@@ -16,7 +16,7 @@ extern XAxiDma AxiDma;  /* Defined once in axidma.c */
 
 int AXIDMA_INIT(void);
 int RxSetup(XAxiDma *AxiDmaInstPtr);
-int CheckData(void);
+int CheckData(UINTPTR BufAddr, u32 Len, u32 *BadWord);
 int CheckDmaResult(XAxiDma *AxiDmaInstPtr);
 
 #endif 

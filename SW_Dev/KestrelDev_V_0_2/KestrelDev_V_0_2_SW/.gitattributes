@@ -1,0 +1,7 @@
+# Vitis saves absolute paths in these files. tools/setup_workspace.py sets up
+# the "kestrel-paths" git filter, so clones in other folders commit them in the
+# same form instead of each overwriting the others' paths.
+# Where the filter isn't set up, git ignores these lines.
+*.json  filter=kestrel-paths
+*.yaml  filter=kestrel-paths
+*.pp    filter=kestrel-paths
